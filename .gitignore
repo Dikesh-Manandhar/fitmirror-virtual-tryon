@@ -1,0 +1,8 @@
+node_modules
+dist
+.venv
+.env
+.env.local
+.DS_Store
+*.zip
+test_gemini.py
