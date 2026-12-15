@@ -1,0 +1,17 @@
+services:
+  - type: web
+    name: fitmirror-virtual-tryon
+    runtime: node
+    plan: free
+    buildCommand: npm install && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: HF_TOKEN
+        sync: false
+      - key: DECART_API_KEY
+        sync: false

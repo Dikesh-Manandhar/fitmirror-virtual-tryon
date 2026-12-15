@@ -43,3 +43,16 @@ gemini-virtual-tryon/
    npm run dev
    ```
 4. Open `http://localhost:5173`.
+
+## Production Deployment
+
+### Option A: Render.com (Free Web Service)
+1. Push this repository to GitHub (includes `render.yaml`).
+2. Create a **New Web Service** on Render connected to the repository (Build: `npm install && npm run build`, Start: `npm start`).
+3. Set `GEMINI_API_KEY`, `HF_TOKEN`, and optional `DECART_API_KEY` in Environment Variables.
+
+### Option B: Google Cloud Run
+```bash
+gcloud run deploy fitmirror-virtual-tryon --source . --min-instances=0 --allow-unauthenticated
+```
+Then set `GEMINI_API_KEY` and `HF_TOKEN` in Cloud Run service environment variables.

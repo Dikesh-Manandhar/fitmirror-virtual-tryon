@@ -6,7 +6,7 @@ import dotenv from 'dotenv'
 import { createDecartClient } from '@decartai/sdk'
 import { performVirtualTryOn, formatGeminiError } from './geminiService.js'
 
-dotenv.config({ override: true })
+dotenv.config()
 
 export const apiApp = express()
 
@@ -34,7 +34,7 @@ apiApp.get('/api/project.zip', (_req, res) => {
 })
 
 apiApp.get('/api/health', (_req, res) => {
-  dotenv.config({ override: true })
+  dotenv.config()
   const envKey = process.env.GEMINI_API_KEY
   const hasEnvKey = Boolean(envKey && envKey !== 'your_gemini_api_key_here')
   const envHf = process.env.HF_TOKEN
@@ -47,7 +47,7 @@ apiApp.get('/api/health', (_req, res) => {
 // Mints a short-lived ephemeral Decart client token for browser WebRTC Live Neural Video VTON
 apiApp.post('/api/decart-token', async (req, res) => {
   try {
-    dotenv.config({ override: true })
+    dotenv.config()
     const headerDecart = req.headers['x-decart-api-key']
     const decartKey =
       (headerDecart && String(headerDecart).trim()) || process.env.DECART_API_KEY
@@ -133,7 +133,7 @@ apiApp.post('/api/fetch-image', async (req, res) => {
 
 apiApp.post('/api/try-on', async (req, res) => {
   try {
-    dotenv.config({ override: true })
+    dotenv.config()
     const headerKey = req.headers['x-gemini-api-key']
     const apiKey = (headerKey && String(headerKey).trim()) || process.env.GEMINI_API_KEY
     const headerHf = req.headers['x-hf-token']
