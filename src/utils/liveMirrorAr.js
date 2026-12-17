@@ -675,6 +675,9 @@ export function drawLiveGarmentOnPose({
 
   const sLeft = smoothPoint('sL', toPt(sLeftIdx))
   const sRight = smoothPoint('sR', toPt(sRightIdx))
+  const zLeft = landmarks[sLeftIdx]?.z ?? 0
+  const zRight = landmarks[sRightIdx]?.z ?? 0
+  const turnBias = clamp((zRight - zLeft) * 1.4, -0.25, 0.25)
 
   const dx = sRight.x - sLeft.x
   const dy = sRight.y - sLeft.y
@@ -892,7 +895,7 @@ export function drawLiveGarmentOnPose({
   const shCtx = shadeCanvas.getContext('2d')
   shCtx.clearRect(0, 0, canvasWidth, canvasHeight)
 
-  // Cylindrical 3D torso contour gradient (darker at outer ribs/shoulders, soft highlight at chest)
+  // Cylindrical 3D torso contour gradient that shifts highlight as you turn your shoulders
   const chestCx = (torsoTL.x + torsoTR.x) * 0.5
   const chestCy = (torsoTL.y + torsoBL.y) * 0.5
   const halfSpan = Math.max(20, Math.hypot(torsoTR.x - torsoTL.x, torsoTR.y - torsoTL.y) * 0.65)
@@ -902,11 +905,12 @@ export function drawLiveGarmentOnPose({
     chestCx + ux * halfSpan,
     chestCy + uy * halfSpan,
   )
-  cylGrad.addColorStop(0, 'rgba(0, 0, 0, 0.22)')
-  cylGrad.addColorStop(0.22, 'rgba(0, 0, 0, 0.06)')
-  cylGrad.addColorStop(0.5, 'rgba(255, 255, 255, 0.07)')
-  cylGrad.addColorStop(0.78, 'rgba(0, 0, 0, 0.06)')
-  cylGrad.addColorStop(1, 'rgba(0, 0, 0, 0.22)')
+  const highlightStop = clamp(0.5 + turnBias * 0.45, 0.28, 0.72)
+  cylGrad.addColorStop(0, 'rgba(0, 0, 0, 0.26)')
+  cylGrad.addColorStop(Math.max(0.08, highlightStop - 0.24), 'rgba(0, 0, 0, 0.06)')
+  cylGrad.addColorStop(highlightStop, 'rgba(255, 255, 255, 0.09)')
+  cylGrad.addColorStop(Math.min(0.92, highlightStop + 0.24), 'rgba(0, 0, 0, 0.06)')
+  cylGrad.addColorStop(1, 'rgba(0, 0, 0, 0.26)')
 
   gctx.save()
   gctx.globalCompositeOperation = 'source-atop'
@@ -931,7 +935,7 @@ export function drawLiveGarmentOnPose({
   gctx.restore()
 
   ctx.save()
-  ctx.filter = `brightness(${brightnessPct}%) contrast(103%)`
+  ctx.filter = `brightness(${brightnessPct}%) contrast(103%) blur(0.5px)`
   ctx.shadowColor = 'rgba(0, 0, 0, 0.34)'
   ctx.shadowBlur = Math.max(10, shoulderW * 0.055)
   ctx.shadowOffsetY = Math.max(3, shoulderW * 0.018)
@@ -952,7 +956,13 @@ export function drawLiveGarmentOnPose({
     fctx.drawImage(rawVideoSnapshotCanvas, 0, 0, canvasWidth, canvasHeight)
     fctx.globalCompositeOperation = 'source-over'
 
+    // Subtle collar/neck contact shadow so the garment sits naturally against the skin
+    ctx.save()
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.28)'
+    ctx.shadowBlur = Math.max(6, shoulderW * 0.03)
+    ctx.shadowOffsetY = Math.max(2, shoulderW * 0.012)
     ctx.drawImage(fgLayer, 0, 0, canvasWidth, canvasHeight)
+    ctx.restore()
   }
 
   return true
