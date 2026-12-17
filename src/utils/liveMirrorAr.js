@@ -215,93 +215,153 @@ export async function prepareLiveGarment(garmentDataUrl) {
   const imgData = sctx.getImageData(0, 0, gw, gh)
   const d = imgData.data
 
-  const sampleCoords = [
-    [2, 2],
-    [gw - 3, 2],
-    [2, gh - 3],
-    [gw - 3, gh - 3],
-    [2, Math.floor(gh * 0.5)],
-    [gw - 3, Math.floor(gh * 0.5)],
-  ]
-  let rSum = 0
-  let gSum = 0
-  let bSum = 0
-  for (const [sx, sy] of sampleCoords) {
-    const idx = (clamp(sy, 0, gh - 1) * gw + clamp(sx, 0, gw - 1)) * 4
-    rSum += d[idx]
-    gSum += d[idx + 1]
-    bSum += d[idx + 2]
+  // If the pasted Google Image shows a human model wearing clothes, use MediaPipe
+  // Multiclass Segmentation to keep ONLY the clothing (cls === 4) and strip face/hair/skin/bg!
+  let usedModelClothesMask = false
+  try {
+    const segmenter = await getStaticSegmenter()
+    segmenter.segment(srcCanvas, (res) => {
+      const cat = res?.categoryMask
+      if (!cat) return
+      const mw = cat.width
+      const mh = cat.height
+      const classes = cat.getAsUint8Array()
+
+      let faceHairCount = 0
+      let clothesCount = 0
+      for (let i = 0; i < classes.length; i++) {
+        if (classes[i] === 1 || classes[i] === 3) faceHairCount++
+        else if (classes[i] === 4) clothesCount++
+      }
+
+      // Only apply human-model stripping when a person's face/hair AND clothes are actually present
+      if (faceHairCount > classes.length * 0.008 && clothesCount > classes.length * 0.03) {
+        const maskCanvas = document.createElement('canvas')
+        maskCanvas.width = mw
+        maskCanvas.height = mh
+        const mctx = maskCanvas.getContext('2d')
+        const mData = mctx.createImageData(mw, mh)
+        const md = mData.data
+        for (let i = 0; i < classes.length; i++) {
+          const isCloth = classes[i] === 4
+          const p = i * 4
+          md[p] = 255
+          md[p + 1] = 255
+          md[p + 2] = 255
+          md[p + 3] = isCloth ? 255 : 0
+        }
+        mctx.putImageData(mData, 0, 0)
+
+        const maskedCanvas = document.createElement('canvas')
+        maskedCanvas.width = gw
+        maskedCanvas.height = gh
+        const mskCtx = maskedCanvas.getContext('2d')
+        mskCtx.filter = 'blur(2px)'
+        mskCtx.drawImage(maskCanvas, 0, 0, gw, gh)
+        mskCtx.filter = 'none'
+        mskCtx.globalCompositeOperation = 'source-in'
+        mskCtx.drawImage(srcCanvas, 0, 0, gw, gh)
+        mskCtx.globalCompositeOperation = 'source-over'
+
+        sctx.clearRect(0, 0, gw, gh)
+        sctx.drawImage(maskedCanvas, 0, 0, gw, gh)
+        usedModelClothesMask = true
+      }
+    })
+  } catch {
+    // Fall back to studio background flood-fill if segmenter is unavailable
   }
-  const bgR = rSum / sampleCoords.length
-  const bgG = gSum / sampleCoords.length
-  const bgB = bSum / sampleCoords.length
 
-  const total = gw * gh
-  const visited = new Uint8Array(total)
-  const isExteriorBg = new Uint8Array(total)
-  const queue = new Int32Array(total)
-  let head = 0
-  let tail = 0
-  const floodThreshSq = 38 * 38
-
-  const tryEnqueue = (x, y) => {
-    const p = y * gw + x
-    if (visited[p]) return
-    visited[p] = 1
-    const i = p * 4
-    const dr = d[i] - bgR
-    const dg = d[i + 1] - bgG
-    const db = d[i + 2] - bgB
-    if (dr * dr + dg * dg + db * db <= floodThreshSq) {
-      isExteriorBg[p] = 1
-      queue[tail++] = p
+  if (!usedModelClothesMask) {
+    const sampleCoords = [
+      [2, 2],
+      [gw - 3, 2],
+      [2, gh - 3],
+      [gw - 3, gh - 3],
+      [2, Math.floor(gh * 0.5)],
+      [gw - 3, Math.floor(gh * 0.5)],
+    ]
+    let rSum = 0
+    let gSum = 0
+    let bSum = 0
+    for (const [sx, sy] of sampleCoords) {
+      const idx = (clamp(sy, 0, gh - 1) * gw + clamp(sx, 0, gw - 1)) * 4
+      rSum += d[idx]
+      gSum += d[idx + 1]
+      bSum += d[idx + 2]
     }
-  }
+    const bgR = rSum / sampleCoords.length
+    const bgG = gSum / sampleCoords.length
+    const bgB = bSum / sampleCoords.length
 
-  for (let x = 0; x < gw; x++) {
-    tryEnqueue(x, 0)
-    tryEnqueue(x, gh - 1)
-  }
-  for (let y = 0; y < gh; y++) {
-    tryEnqueue(0, y)
-    tryEnqueue(gw - 1, y)
-  }
+    const total = gw * gh
+    const visited = new Uint8Array(total)
+    const isExteriorBg = new Uint8Array(total)
+    const queue = new Int32Array(total)
+    let head = 0
+    let tail = 0
+    const floodThreshSq = 38 * 38
 
-  while (head < tail) {
-    const p = queue[head++]
-    const x = p % gw
-    const y = (p - x) / gw
-    if (x > 0) tryEnqueue(x - 1, y)
-    if (x < gw - 1) tryEnqueue(x + 1, y)
-    if (y > 0) tryEnqueue(x, y - 1)
-    if (y < gh - 1) tryEnqueue(x, y + 1)
-  }
-
-  for (let y = 0; y < gh; y++) {
-    for (let x = 0; x < gw; x++) {
+    const tryEnqueue = (x, y) => {
       const p = y * gw + x
+      if (visited[p]) return
+      visited[p] = 1
       const i = p * 4
-      if (isExteriorBg[p]) {
-        d[i + 3] = 0
-      } else {
-        let bgNeighbors = 0
-        if (x > 0 && isExteriorBg[p - 1]) bgNeighbors++
-        if (x < gw - 1 && isExteriorBg[p + 1]) bgNeighbors++
-        if (y > 0 && isExteriorBg[p - gw]) bgNeighbors++
-        if (y < gh - 1 && isExteriorBg[p + gw]) bgNeighbors++
-        if (bgNeighbors > 0) {
-          const dr = d[i] - bgR
-          const dg = d[i + 1] - bgG
-          const db = d[i + 2] - bgB
-          const dist = Math.sqrt(dr * dr + dg * dg + db * db)
-          const edgeFactor = clamp((dist - 16) / 48, 0.25, 0.92)
-          d[i + 3] = Math.round(d[i + 3] * edgeFactor)
+      const dr = d[i] - bgR
+      const dg = d[i + 1] - bgG
+      const db = d[i + 2] - bgB
+      if (dr * dr + dg * dg + db * db <= floodThreshSq) {
+        isExteriorBg[p] = 1
+        queue[tail++] = p
+      }
+    }
+
+    for (let x = 0; x < gw; x++) {
+      tryEnqueue(x, 0)
+      tryEnqueue(x, gh - 1)
+    }
+    for (let y = 0; y < gh; y++) {
+      tryEnqueue(0, y)
+      tryEnqueue(gw - 1, y)
+    }
+
+    while (head < tail) {
+      const p = queue[head++]
+      const x = p % gw
+      const y = (p - x) / gw
+      if (x > 0) tryEnqueue(x - 1, y)
+      if (x < gw - 1) tryEnqueue(x + 1, y)
+      if (y > 0) tryEnqueue(x, y - 1)
+      if (y < gh - 1) tryEnqueue(x, y + 1)
+    }
+
+    for (let y = 0; y < gh; y++) {
+      for (let x = 0; x < gw; x++) {
+        const p = y * gw + x
+        const i = p * 4
+        if (isExteriorBg[p]) {
+          d[i + 3] = 0
+        } else {
+          let bgNeighbors = 0
+          if (x > 0 && isExteriorBg[p - 1]) bgNeighbors++
+          if (x < gw - 1 && isExteriorBg[p + 1]) bgNeighbors++
+          if (y > 0 && isExteriorBg[p - gw]) bgNeighbors++
+          if (y < gh - 1 && isExteriorBg[p + gw]) bgNeighbors++
+          if (bgNeighbors > 0) {
+            const dr = d[i] - bgR
+            const dg = d[i + 1] - bgG
+            const db = d[i + 2] - bgB
+            const dist = Math.sqrt(dr * dr + dg * dg + db * db)
+            const edgeFactor = clamp((dist - 16) / 48, 0.25, 0.92)
+            d[i + 3] = Math.round(d[i + 3] * edgeFactor)
+          }
         }
       }
     }
+    sctx.putImageData(imgData, 0, 0)
   }
-  sctx.putImageData(imgData, 0, 0)
 
+  const finalAlphaData = sctx.getImageData(0, 0, gw, gh).data
   let minX = gw
   let minY = gh
   let maxX = 0
@@ -309,7 +369,7 @@ export async function prepareLiveGarment(garmentDataUrl) {
   let found = false
   for (let y = 0; y < gh; y++) {
     for (let x = 0; x < gw; x++) {
-      if (d[(y * gw + x) * 4 + 3] > 30) {
+      if (finalAlphaData[(y * gw + x) * 4 + 3] > 30) {
         found = true
         if (x < minX) minX = x
         if (y < minY) minY = y

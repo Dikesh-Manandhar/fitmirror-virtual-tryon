@@ -588,18 +588,6 @@ const FittingStage = forwardRef(function FittingStage(
               <div className="flex items-center gap-3 shrink-0">
                 <button
                   type="button"
-                  role="switch"
-                  aria-checked={liveNeuralVideo}
-                  onClick={handleToggleLiveNeuralVideo}
-                  className="min-h-11 px-1 text-[11px] uppercase tracking-[0.11em] font-semibold underline underline-offset-4 whitespace-nowrap"
-                  style={{
-                    color: liveNeuralVideo ? 'var(--accent)' : 'var(--ink-primary)',
-                  }}
-                >
-                  {liveNeuralVideo ? 'Live Neural Video: On' : 'Live Neural Video'}
-                </button>
-                <button
-                  type="button"
                   onClick={() => setMirrored((m) => !m)}
                   aria-pressed={mirrored}
                   className="min-h-11 px-1 text-[11px] uppercase tracking-[0.11em] underline underline-offset-4 whitespace-nowrap"
@@ -673,7 +661,7 @@ const FittingStage = forwardRef(function FittingStage(
                   className="text-xs leading-relaxed mb-6"
                   style={{ color: 'var(--ink-secondary)' }}
                 >
-                  Frame your upper body in your live camera, paste any outfit from Google, and click Capture Neural Fit (or connect Decart for live neural video).
+                  Frame your upper body in your live camera, paste any outfit from Google, and click Capture Neural Fit for photorealistic fitting.
                 </p>
 
                 <button
@@ -1006,7 +994,7 @@ const FittingStage = forwardRef(function FittingStage(
               </div>
             ) : (
               <p className="text-xs" style={{ color: 'var(--ink-muted)' }}>
-                Capture Neural Fit synthesizes real fabric drape; Live Neural Video streams real-time Lucy VTON when a Decart key is set.
+                Capture Neural Fit synthesizes real fabric drape, collar wrap, and studio lighting onto your pose.
               </p>
             )}
           </div>

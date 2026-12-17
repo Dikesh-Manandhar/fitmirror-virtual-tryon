@@ -3,10 +3,8 @@ import { useEffect, useState } from 'react'
 export default function Header({
   apiKey,
   hfToken,
-  decartKey,
   hasEnvKey,
   hasEnvHfToken,
-  hasEnvDecartKey,
   onSaveKeys,
   selectedModel,
   onSelectModel,
@@ -14,25 +12,13 @@ export default function Header({
   onToggleAutoTryOn,
   theme,
   onToggleTheme,
-  keysModalRequestCount,
 }) {
   const [modalOpen, setModalOpen] = useState(false)
   const [draftKey, setDraftKey] = useState(apiKey || '')
   const [draftHfToken, setDraftHfToken] = useState(hfToken || '')
-  const [draftDecartKey, setDraftDecartKey] = useState(decartKey || '')
 
   const keyConfigured = Boolean((apiKey && apiKey.trim()) || hasEnvKey)
   const hfConfigured = Boolean((hfToken && hfToken.trim()) || hasEnvHfToken)
-  const decartConfigured = Boolean((decartKey && decartKey.trim()) || hasEnvDecartKey)
-
-  useEffect(() => {
-    if (keysModalRequestCount > 0) {
-      setDraftKey(apiKey || '')
-      setDraftHfToken(hfToken || '')
-      setDraftDecartKey(decartKey || '')
-      setModalOpen(true)
-    }
-  }, [apiKey, decartKey, hfToken, keysModalRequestCount])
 
   useEffect(() => {
     if (!modalOpen) return
@@ -50,7 +36,6 @@ export default function Header({
     onSaveKeys({
       geminiKey: draftKey.trim(),
       hfToken: draftHfToken.trim(),
-      decartKey: draftDecartKey.trim(),
     })
     setModalOpen(false)
   }
@@ -175,7 +160,6 @@ export default function Header({
               onClick={() => {
                 setDraftKey(apiKey || '')
                 setDraftHfToken(hfToken || '')
-                setDraftDecartKey(decartKey || '')
                 setModalOpen(true)
               }}
               className="h-11 px-3 border rounded-none text-[11px] uppercase tracking-[0.11em] font-semibold transition-colors hover:border-[var(--border-strong)] whitespace-nowrap"
@@ -186,13 +170,7 @@ export default function Header({
               }}
             >
               {keyConfigured
-                ? `Keys (${[
-                    'Gemini',
-                    hfConfigured ? 'HF' : null,
-                    decartConfigured ? 'Decart' : null,
-                  ]
-                    .filter(Boolean)
-                    .join(' + ')})`
+                ? `Keys (${hfConfigured ? 'Gemini + HF' : 'Gemini'})`
                 : 'Set Keys'}
             </button>
           </div>
@@ -331,52 +309,6 @@ export default function Header({
                   style={{ color: 'var(--ink-secondary)' }}
                 >
                   Adding a free Read token unlocks additional daily ZeroGPU synthesis minutes for neural garment fitting.
-                </p>
-              </div>
-
-              <div
-                className="pt-4 border-t"
-                style={{ borderColor: 'var(--border-hairline)' }}
-              >
-                <div className="flex items-center justify-between gap-2 mb-2">
-                  <label
-                    htmlFor="decart-key-input"
-                    className="text-[11px] uppercase tracking-[0.12em] font-semibold"
-                  >
-                    Decart Realtime Video Key (Live Neural Video)
-                  </label>
-                  <a
-                    href="https://platform.decart.ai"
-                    target="_blank"
-                    rel="noreferrer"
-                    className="text-xs underline underline-offset-4"
-                    style={{ color: 'var(--accent)' }}
-                  >
-                    Decart Platform
-                  </a>
-                </div>
-                <input
-                  id="decart-key-input"
-                  type="password"
-                  value={draftDecartKey}
-                  onChange={(e) => setDraftDecartKey(e.target.value)}
-                  placeholder={
-                    hasEnvDecartKey
-                      ? 'Loaded from .env (optional override)'
-                      : 'Optional: enables 25fps generative Lucy VTON video'
-                  }
-                  className="w-full min-h-11 px-3.5 border rounded-none text-sm"
-                  style={{
-                    backgroundColor: 'var(--bg-stone)',
-                    borderColor: 'var(--border-hairline)',
-                    color: 'var(--ink-primary)',
-                  }}
-                />
-                <p
-                  className="text-xs mt-2 leading-relaxed"
-                  style={{ color: 'var(--ink-secondary)' }}
-                >
-                  Unlocks real-time WebRTC generative video (Lucy VTON) where your actual clothing is replaced live as you move.
                 </p>
               </div>
 
