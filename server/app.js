@@ -5,6 +5,7 @@ import cors from 'cors'
 import dotenv from 'dotenv'
 import { createDecartClient } from '@decartai/sdk'
 import { performVirtualTryOn, formatGeminiError } from './geminiService.js'
+import { runMirrorVideoGeneration } from './vtonDiffusionService.js'
 
 dotenv.config()
 
@@ -168,6 +169,32 @@ apiApp.post('/api/try-on', async (req, res) => {
     const status = err?.statusCode || 500
     return res.status(status).json({
       error: formatGeminiError(err),
+    })
+  }
+})
+
+// Animates a fitted look into a realistic mirror-turn MP4 video via Wan 2.2 14B
+apiApp.post('/api/animate-fit', async (req, res) => {
+  try {
+    dotenv.config()
+    const headerHf = req.headers['x-hf-token']
+    const hfToken = (headerHf && String(headerHf).trim()) || process.env.HF_TOKEN || ''
+    const { fittedImage, garmentName = 'outfit' } = req.body || {}
+
+    if (!fittedImage) {
+      return res.status(400).json({ error: 'A fitted portrait image is required first.' })
+    }
+
+    const result = await runMirrorVideoGeneration({
+      fittedImageDataUrl: fittedImage,
+      garmentName,
+      hfToken,
+    })
+
+    return res.json(result)
+  } catch (err) {
+    return res.status(500).json({
+      error: err?.message || 'Could not generate mirror video.',
     })
   }
 })

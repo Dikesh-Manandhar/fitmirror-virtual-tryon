@@ -716,10 +716,10 @@ export function drawLiveGarmentOnPose({
         y: sRight.y + downY * estimatedTorsoLen - uy * shoulderW * 0.04,
       })
 
-  // Tailored shoulder fit (no oversized shoulder pads)
-  const collarLift = shoulderW * 0.14
-  const outerPad = shoulderW * 0.09
-  const hipPad = shoulderW * 0.12
+  // Tailored shoulder fit (natural drape without boxy overhang)
+  const collarLift = shoulderW * 0.12
+  const outerPad = shoulderW * 0.065
+  const hipPad = shoulderW * 0.095
 
   const torsoTL = {
     x: sLeft.x - ux * outerPad - downX * collarLift,
@@ -884,19 +884,55 @@ export function drawLiveGarmentOnPose({
   )
   drawWarpedClothMesh(gctx, garmentParts.torsoCanvas, torsoTL, torsoTR, torsoBR, torsoBL, 4, -4)
 
-  // Real-time 3D lighting & subtle fold shading transfer from live webcam onto garment layer
+  // Real-time 3D cylindrical drape shading + room lighting transfer strictly inside garment pixels
+  const shadeCanvas =
+    scratchCanvases.shadeCanvas || (scratchCanvases.shadeCanvas = document.createElement('canvas'))
+  if (shadeCanvas.width !== canvasWidth) shadeCanvas.width = canvasWidth
+  if (shadeCanvas.height !== canvasHeight) shadeCanvas.height = canvasHeight
+  const shCtx = shadeCanvas.getContext('2d')
+  shCtx.clearRect(0, 0, canvasWidth, canvasHeight)
+
+  // Cylindrical 3D torso contour gradient (darker at outer ribs/shoulders, soft highlight at chest)
+  const chestCx = (torsoTL.x + torsoTR.x) * 0.5
+  const chestCy = (torsoTL.y + torsoBL.y) * 0.5
+  const halfSpan = Math.max(20, Math.hypot(torsoTR.x - torsoTL.x, torsoTR.y - torsoTL.y) * 0.65)
+  const cylGrad = shCtx.createLinearGradient(
+    chestCx - ux * halfSpan,
+    chestCy - uy * halfSpan,
+    chestCx + ux * halfSpan,
+    chestCy + uy * halfSpan,
+  )
+  cylGrad.addColorStop(0, 'rgba(0, 0, 0, 0.22)')
+  cylGrad.addColorStop(0.22, 'rgba(0, 0, 0, 0.06)')
+  cylGrad.addColorStop(0.5, 'rgba(255, 255, 255, 0.07)')
+  cylGrad.addColorStop(0.78, 'rgba(0, 0, 0, 0.06)')
+  cylGrad.addColorStop(1, 'rgba(0, 0, 0, 0.22)')
+
+  gctx.save()
+  gctx.globalCompositeOperation = 'source-atop'
+  gctx.fillStyle = cylGrad
+  gctx.fillRect(0, 0, canvasWidth, canvasHeight)
+
   if (rawVideoSnapshotCanvas) {
-    gctx.save()
+    // Transfer live room light/shadow variation onto the garment without touching transparent pixels
+    shCtx.save()
+    shCtx.clearRect(0, 0, canvasWidth, canvasHeight)
+    shCtx.filter = 'grayscale(100%) blur(10px) contrast(120%)'
+    shCtx.drawImage(rawVideoSnapshotCanvas, 0, 0, canvasWidth, canvasHeight)
+    shCtx.filter = 'none'
+    shCtx.globalCompositeOperation = 'destination-in'
+    shCtx.drawImage(gLayer, 0, 0, canvasWidth, canvasHeight)
+    shCtx.restore()
+
     gctx.globalCompositeOperation = 'soft-light'
-    gctx.globalAlpha = 0.3
-    gctx.filter = 'grayscale(100%) blur(8px) contrast(125%)'
-    gctx.drawImage(rawVideoSnapshotCanvas, 0, 0, canvasWidth, canvasHeight)
-    gctx.restore()
+    gctx.globalAlpha = 0.26
+    gctx.drawImage(shadeCanvas, 0, 0, canvasWidth, canvasHeight)
   }
+  gctx.restore()
 
   ctx.save()
   ctx.filter = `brightness(${brightnessPct}%) contrast(103%)`
-  ctx.shadowColor = 'rgba(0, 0, 0, 0.32)'
+  ctx.shadowColor = 'rgba(0, 0, 0, 0.34)'
   ctx.shadowBlur = Math.max(10, shoulderW * 0.055)
   ctx.shadowOffsetY = Math.max(3, shoulderW * 0.018)
   ctx.drawImage(gLayer, 0, 0, canvasWidth, canvasHeight)

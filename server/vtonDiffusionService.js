@@ -33,9 +33,22 @@ async function resolveGradioImageOutput(outputItem) {
   return null
 }
 
-function connectSpace(spaceId, hfToken) {
+async function connectSpace(spaceId, hfToken) {
   const opts = hfToken ? { token: hfToken, hf_token: hfToken } : undefined
-  return Client.connect(spaceId, opts)
+  try {
+    return await Client.connect(spaceId, opts)
+  } catch (err) {
+    const msg = String(err?.message || err || '')
+    if (hfToken && /metadata|unauthorized|401|403|token/i.test(msg)) {
+      return await Client.connect(spaceId)
+    }
+    if (/space metadata could not be loaded/i.test(msg)) {
+      throw new Error(
+        `Hugging Face Space "${spaceId}" metadata could not be loaded right now (Space may be sleeping or rate-limited). Please try again in a moment.`
+      )
+    }
+    throw err
+  }
 }
 
 function mapCategoryToLeffa(category = 'auto') {
@@ -145,9 +158,104 @@ export async function runNeuralDiffusionTryOn({
 
   if (zeroGpuExhausted && !hfToken) {
     throw new Error(
-      'Anonymous Hugging Face ZeroGPU daily limit reached. Click "Set API Keys" in the top bar and paste a free Hugging Face Read token (https://huggingface.co/settings/tokens, free with no credit card) to unlock 5x more daily GPU try-ons.',
+      'Anonymous Hugging Face ZeroGPU daily limit reached. Click "Set Keys" in the top bar and paste a free Hugging Face Read token (https://huggingface.co/settings/tokens, free with no credit card) to unlock 5x more daily GPU try-ons.',
     )
   }
 
   throw lastErr || new Error('All neural virtual try-on GPU workers are currently busy.')
+}
+
+async function resolveGradioVideoOutput(outputItem) {
+  const url =
+    typeof outputItem === 'string'
+      ? outputItem
+      : outputItem && typeof outputItem === 'object'
+        ? outputItem.url
+        : null
+
+  if (!url) return null
+  if (url.startsWith('data:video/')) return url
+
+  const res = await fetch(url)
+  if (!res.ok) throw new Error(`Failed to fetch generated mirror video (${res.status})`)
+  const mime = (res.headers.get('content-type') || 'video/mp4').split(';')[0].trim()
+  const ab = await res.arrayBuffer()
+  return `data:${mime};base64,${Buffer.from(ab).toString('base64')}`
+}
+
+async function tryWanUpsamplerVideo(imageBlob, promptText, hfToken) {
+  const client = await connectSpace('Upsampler/wan-2-2-14b-image-to-video', hfToken)
+  const result = await client.predict('/generate_video', {
+    input_image: imageBlob,
+    prompt: promptText,
+    steps: 4,
+    duration_seconds: 2.5,
+    guidance_scale: 1,
+    guidance_scale_2: 1,
+    seed: 42,
+    randomize_seed: false,
+  })
+
+  const videoDataUrl = await resolveGradioVideoOutput(result?.data?.[0])
+  if (!videoDataUrl) throw new Error('Wan 2.2 Upsampler returned empty video output.')
+  return { videoDataUrl, engineName: 'Wan 2.2 14B Video Diffusion' }
+}
+
+async function tryWanAstLightningVideo(imageBlob, promptText, hfToken) {
+  const client = await connectSpace('AST-1320/Wan-2.2-14B-Image-to-Video-Lightning', hfToken)
+  const result = await client.predict('/generate_video', {
+    input_image: imageBlob,
+    prompt: promptText,
+    steps: 4,
+    duration_seconds: 2.5,
+    guidance_scale: 1,
+    guidance_scale_2: 1,
+    seed: 42,
+    randomize_seed: false,
+  })
+
+  const videoDataUrl = await resolveGradioVideoOutput(result?.data?.[0])
+  if (!videoDataUrl) throw new Error('Wan 2.2 Lightning returned empty video output.')
+  return { videoDataUrl, engineName: 'Wan 2.2 14B Lightning Video' }
+}
+
+/**
+ * Animates a fitted try-on portrait into a realistic 3.5s mirror-turn video using Wan 2.2 14B.
+ */
+export async function runMirrorVideoGeneration({
+  fittedImageDataUrl,
+  garmentName = 'outfit',
+  hfToken = '',
+}) {
+  const imageBlob = dataUrlToBlob(fittedImageDataUrl, 'image/png')
+  const promptText = `The person stands in front of a fitting room mirror wearing the ${garmentName}, gently turning their upper body slightly left and back to center to inspect the fit, natural breathing, crisp fabric folds, steady camera, photorealistic video.`
+
+  const providers = [
+    () => withTimeout(tryWanAstLightningVideo(imageBlob, promptText, hfToken), 110000, 'Wan 2.2 Lightning'),
+    () => withTimeout(tryWanUpsamplerVideo(imageBlob, promptText, hfToken), 110000, 'Wan 2.2 Video'),
+  ]
+
+  let zeroGpuExhausted = false
+  let lastErr = null
+
+  for (const runProvider of providers) {
+    try {
+      return await runProvider()
+    } catch (err) {
+      lastErr = err
+      const msg = String(err?.message || '')
+      if (msg.includes('ZeroGPU quota') || msg.includes('exceeded your GPU quota')) {
+        zeroGpuExhausted = true
+        // Continue to next Space in case it requests fewer ZeroGPU seconds
+      }
+    }
+  }
+
+  if (zeroGpuExhausted && !hfToken) {
+    throw new Error(
+      'Anonymous Hugging Face ZeroGPU limit reached. Add your free Hugging Face Read token in "Set Keys" to generate mirror videos.',
+    )
+  }
+
+  throw lastErr || new Error('Mirror video generation failed. Please try again.')
 }

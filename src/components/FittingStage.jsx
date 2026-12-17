@@ -16,19 +16,15 @@ import {
   getVideoSegmenter,
   prepareLiveGarment,
 } from '../utils/liveMirrorAr'
-import { buildDecartVtonPrompt, connectDecartLiveVton } from '../utils/decartRealtime'
 
 const FittingStage = forwardRef(function FittingStage(
   {
     onCameraStatusChange,
     onManualCaptureTryOn,
+    onGenerateMirrorVideo,
     garment,
-    category,
-    customInstruction,
-    decartConfigured,
-    decartApiKey,
-    onOpenKeysModal,
     isGenerating,
+    isAnimatingVideo,
     result,
     error,
     lastCapturedPerson,
@@ -36,57 +32,50 @@ const FittingStage = forwardRef(function FittingStage(
   ref,
 ) {
   const videoRef = useRef(null)
-  const decartVideoRef = useRef(null)
   const liveCanvasRef = useRef(null)
-  const streamRef = useRef(null)
-  const decartClientRef = useRef(null)
-  const uploadInputRef = useRef(null)
   const garmentPartsRef = useRef(null)
+  const streamRef = useRef(null)
+  const uploadInputRef = useRef(null)
 
   const [cameraActive, setCameraActive] = useState(false)
   const [cameraError, setCameraError] = useState('')
   const [mirrored, setMirrored] = useState(true)
-
-  // Live modes:
-  // 'neural_video' = Real-time WebRTC Decart Lucy VTON (true generative cloth replacement in video!)
-  // 'local_guide'  = Client-side MediaPipe pose guide (OFF by default so it never pretends to be generative cloth)
-  const [liveNeuralVideo, setLiveNeuralVideo] = useState(false)
-  const [decartState, setDecartState] = useState('idle') // 'idle' | 'connecting' | 'connected' | 'error'
-  const [decartError, setDecartError] = useState('')
-  const [localArGuide, setLocalArGuide] = useState(false)
+  const [localArGuide, setLocalArGuide] = useState(true)
   const [liveTrackState, setLiveTrackState] = useState('idle')
-
   const [uploadedPersonPhoto, setUploadedPersonPhoto] = useState(null)
   const [countdown, setCountdown] = useState(null)
   const [flashEffect, setFlashEffect] = useState(false)
   const [showOriginalFrame, setShowOriginalFrame] = useState(false)
+  const [preferVideoView, setPreferVideoView] = useState(true)
   const [elapsedSec, setElapsedSec] = useState(0)
 
   const hasGarment = Boolean(garment)
   const garmentName = garment?.name || ''
+  const isBusy = isGenerating || isAnimatingVideo
 
-  const disconnectDecart = useCallback(() => {
-    if (decartClientRef.current) {
-      try {
-        decartClientRef.current.disconnect()
-      } catch {
-        // ignore disconnect cleanup errors
-      }
-      decartClientRef.current = null
-    }
-    if (decartVideoRef.current) {
-      decartVideoRef.current.srcObject = null
-    }
-    setDecartState('idle')
-  }, [])
-
-  // Prepare garment texture only when Local 2D Fit Guide is enabled
   useEffect(() => {
-    let cancelled = false
-    if (!garment?.dataUrl || !localArGuide) {
-      garmentPartsRef.current = null
+    if (!isBusy) {
+      setElapsedSec(0)
       return
     }
+    const timer = window.setInterval(() => {
+      setElapsedSec((s) => s + 1)
+    }, 1000)
+    return () => window.clearInterval(timer)
+  }, [isBusy])
+
+  // Automatically display video whenever a newly generated video arrives
+  useEffect(() => {
+    if (result?.videoDataUrl) {
+      setPreferVideoView(true)
+    }
+  }, [result?.videoDataUrl])
+
+  // Prepare transparent garment parts for 2D pose-tracked guide overlay
+  useEffect(() => {
+    let cancelled = false
+    garmentPartsRef.current = null
+    if (!garment?.dataUrl) return undefined
     prepareLiveGarment(garment.dataUrl)
       .then((parts) => {
         if (!cancelled) garmentPartsRef.current = parts
@@ -97,22 +86,135 @@ const FittingStage = forwardRef(function FittingStage(
     return () => {
       cancelled = true
     }
-  }, [garment?.dataUrl, localArGuide])
+  }, [garment?.dataUrl])
 
+  // 2D Pose-Tracked Guide Overlay loop on live camera
   useEffect(() => {
-    if (!isGenerating) {
-      setElapsedSec(0)
-      return
+    const active = cameraActive && !uploadedPersonPhoto && localArGuide && hasGarment
+    if (!active) {
+      setLiveTrackState('idle')
+      const canvas = liveCanvasRef.current
+      if (canvas) {
+        const ctx = canvas.getContext('2d')
+        ctx?.clearRect(0, 0, canvas.width, canvas.height)
+      }
+      return undefined
     }
-    const timer = window.setInterval(() => {
-      setElapsedSec((s) => s + 1)
-    }, 1000)
-    return () => window.clearInterval(timer)
-  }, [isGenerating])
+
+    let cancelled = false
+    let rafId = 0
+    const smoother = createPoseSmoother(0.42)
+    const segReusableState = {}
+    const scratchCanvases = {}
+    const snapshotCanvas = document.createElement('canvas')
+    let lastTimestamp = 0
+
+    setLiveTrackState('loading')
+
+    Promise.all([getPoseLandmarker(), getVideoSegmenter()])
+      .then(([landmarker, segmenter]) => {
+        if (cancelled) return
+        setLiveTrackState('tracking')
+
+        const renderFrame = () => {
+          if (cancelled) return
+          const video = videoRef.current
+          const canvas = liveCanvasRef.current
+          const parts = garmentPartsRef.current
+
+          if (video && canvas && video.readyState >= 2 && video.videoWidth > 0 && video.videoHeight > 0) {
+            const vw = video.videoWidth
+            const vh = video.videoHeight
+            // Match the aspect-[3/4] object-cover frame 1:1
+            const targetW = 720
+            const targetH = 960
+            const targetAspect = targetW / targetH
+            const videoAspect = vw / vh
+
+            let cropW = vw
+            let cropH = vh
+            let cropX = 0
+            let cropY = 0
+            if (videoAspect > targetAspect) {
+              cropW = Math.round(vh * targetAspect)
+              cropX = Math.round((vw - cropW) * 0.5)
+            } else if (videoAspect < targetAspect) {
+              cropH = Math.round(vw / targetAspect)
+              cropY = Math.round((vh - cropH) * 0.5)
+            }
+
+            if (canvas.width !== targetW || canvas.height !== targetH) {
+              canvas.width = targetW
+              canvas.height = targetH
+            }
+            if (snapshotCanvas.width !== targetW || snapshotCanvas.height !== targetH) {
+              snapshotCanvas.width = targetW
+              snapshotCanvas.height = targetH
+            }
+
+            const ctx = canvas.getContext('2d')
+            const snapCtx = snapshotCanvas.getContext('2d')
+            if (ctx && snapCtx) {
+              const now = performance.now()
+              if (now > lastTimestamp) {
+                lastTimestamp = now
+
+                // Draw cropped & mirror-matched raw video frame for lighting transfer + face/hair occlusion
+                snapCtx.save()
+                snapCtx.clearRect(0, 0, targetW, targetH)
+                if (mirrored) {
+                  snapCtx.translate(targetW, 0)
+                  snapCtx.scale(-1, 1)
+                }
+                snapCtx.drawImage(video, cropX, cropY, cropW, cropH, 0, 0, targetW, targetH)
+                snapCtx.restore()
+
+                ctx.clearRect(0, 0, targetW, targetH)
+
+                const poseRes = landmarker.detectForVideo(video, now)
+                const rawLandmarks = poseRes?.landmarks?.[0]
+                if (rawLandmarks && parts) {
+                  const segRes = segmenter?.segmentForVideo(video, now)
+                  const masks = segRes?.categoryMask
+                    ? buildSegmentationMasks(segRes.categoryMask, segReusableState)
+                    : null
+                  const brightnessPct = estimateVideoBrightness(snapCtx, targetW, targetH)
+                  drawLiveGarmentOnPose({
+                    ctx,
+                    canvasWidth: targetW,
+                    canvasHeight: targetH,
+                    landmarks: rawLandmarks,
+                    garmentParts: parts,
+                    mirrored,
+                    smoothPoint: smoother,
+                    brightnessPct,
+                    category: garment?.category || 'auto',
+                    cropRect: { videoW: vw, videoH: vh, cropX, cropY, cropW, cropH },
+                    segState: masks,
+                    rawVideoSnapshotCanvas: snapshotCanvas,
+                    scratchCanvases,
+                  })
+                }
+              }
+            }
+          }
+          rafId = window.requestAnimationFrame(renderFrame)
+        }
+
+        rafId = window.requestAnimationFrame(renderFrame)
+      })
+      .catch((err) => {
+        console.error('[2D Guide] MediaPipe init error:', err)
+        if (!cancelled) setLiveTrackState('error')
+      })
+
+    return () => {
+      cancelled = true
+      if (rafId) window.cancelAnimationFrame(rafId)
+    }
+  }, [cameraActive, uploadedPersonPhoto, localArGuide, hasGarment, mirrored, garment?.category])
 
   const stopCamera = useCallback(() => {
-    disconnectDecart()
-    setLiveNeuralVideo(false)
     if (streamRef.current) {
       streamRef.current.getTracks().forEach((track) => track.stop())
       streamRef.current = null
@@ -121,13 +223,11 @@ const FittingStage = forwardRef(function FittingStage(
       videoRef.current.srcObject = null
     }
     setCameraActive(false)
-    setLiveTrackState('idle')
     onCameraStatusChange?.(false)
-  }, [disconnectDecart, onCameraStatusChange])
+  }, [onCameraStatusChange])
 
   const startCamera = useCallback(async () => {
     setCameraError('')
-    setDecartError('')
     setUploadedPersonPhoto(null)
     try {
       if (!navigator.mediaDevices?.getUserMedia) {
@@ -160,258 +260,11 @@ const FittingStage = forwardRef(function FittingStage(
 
   useEffect(() => {
     return () => {
-      if (decartClientRef.current) {
-        try {
-          decartClientRef.current.disconnect()
-        } catch {
-          // ignore
-        }
-      }
       if (streamRef.current) {
         streamRef.current.getTracks().forEach((track) => track.stop())
       }
     }
   }, [])
-
-  // Manage Decart WebRTC Live Neural Video VTON session
-  useEffect(() => {
-    const shouldStreamDecart = Boolean(
-      liveNeuralVideo && cameraActive && streamRef.current && garment?.dataUrl && decartConfigured,
-    )
-
-    if (!shouldStreamDecart) {
-      disconnectDecart()
-      return
-    }
-
-    let cancelled = false
-    setDecartState('connecting')
-    setDecartError('')
-
-    connectDecartLiveVton({
-      localStream: streamRef.current,
-      decartApiKey,
-      garmentDataUrl: garment.dataUrl,
-      garmentName: garment.name,
-      category,
-      customInstruction,
-      mirrored,
-      onRemoteStream: (remoteStream) => {
-        if (cancelled) return
-        if (decartVideoRef.current) {
-          decartVideoRef.current.srcObject = remoteStream
-          decartVideoRef.current.play().catch(() => {})
-        }
-        setDecartState('connected')
-      },
-      onConnectionChange: (state) => {
-        if (cancelled) return
-        if (state === 'connected') setDecartState('connected')
-        else if (state === 'connecting' || state === 'reconnecting') setDecartState('connecting')
-      },
-      onError: (msg) => {
-        if (cancelled) return
-        setDecartError(msg)
-        setDecartState('error')
-      },
-    })
-      .then((client) => {
-        if (cancelled) {
-          client.disconnect()
-          return
-        }
-        decartClientRef.current = client
-      })
-      .catch((err) => {
-        if (cancelled) return
-        setDecartError(err?.message || 'Could not start Decart live neural video.')
-        setDecartState('error')
-        setLiveNeuralVideo(false)
-      })
-
-    return () => {
-      cancelled = true
-      disconnectDecart()
-    }
-    // Intentionally reconnect only when toggle/camera/key/mirror changes; garment swaps update live via .set() below!
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [liveNeuralVideo, cameraActive, decartConfigured, decartApiKey, mirrored])
-
-  // Hot-swap garment inside an already-connected Decart Live Neural Video session
-  useEffect(() => {
-    const client = decartClientRef.current
-    if (!client || !liveNeuralVideo || decartState !== 'connected' || !garment?.dataUrl) return
-    const promptText = buildDecartVtonPrompt(garment.name, category, customInstruction)
-    client
-      .set({
-        prompt: promptText,
-        image: garment.dataUrl,
-      })
-      .catch(() => {})
-  }, [category, customInstruction, decartState, garment?.dataUrl, garment?.name, liveNeuralVideo])
-
-  const handleToggleLiveNeuralVideo = () => {
-    if (liveNeuralVideo) {
-      setLiveNeuralVideo(false)
-      return
-    }
-    if (!decartConfigured) {
-      setDecartError(
-        'Real-time generative video requires a Decart API key (platform.decart.ai). Add it in "Set Keys", or use "Capture Neural Fit" for free photorealistic fitting.',
-      )
-      onOpenKeysModal?.()
-      return
-    }
-    if (!hasGarment) {
-      setDecartError('Select or paste a garment first to start Live Neural Video.')
-      return
-    }
-    setLocalArGuide(false)
-    setLiveNeuralVideo(true)
-  }
-
-  // Local 30fps MediaPipe 2D Guide loop (only when explicitly enabled by user)
-  const showLocalGuideCanvas = Boolean(
-    cameraActive && !uploadedPersonPhoto && !liveNeuralVideo && localArGuide && hasGarment,
-  )
-
-  useEffect(() => {
-    if (!showLocalGuideCanvas) {
-      setLiveTrackState('idle')
-      return
-    }
-
-    let cancelled = false
-    let rafId = null
-    let landmarker = null
-    let segmenter = null
-    let lastVideoTime = -1
-    let lastTs = 0
-    let frameCounter = 0
-    let cachedBrightness = 92
-    const smoothPoint = createPoseSmoother(0.36)
-    const rawSnapshotCanvas = document.createElement('canvas')
-    rawSnapshotCanvas.width = 768
-    rawSnapshotCanvas.height = 1024
-    const reusableSegState = {}
-    const scratchCanvases = {}
-    let latestLandmarks = null
-    let latestSegMasks = null
-
-    setLiveTrackState('loading')
-
-    const tick = () => {
-      if (cancelled) return
-      const video = videoRef.current
-      const canvas = liveCanvasRef.current
-
-      if (video && canvas && video.readyState >= 2 && video.videoWidth > 0) {
-        const vw = video.videoWidth
-        const vh = video.videoHeight
-        const cw = canvas.width
-        const ch = canvas.height
-        const targetRatio = cw / ch
-        const videoRatio = vw / vh
-
-        let cropW = vw
-        let cropH = vh
-        let cropX = 0
-        let cropY = 0
-        if (videoRatio > targetRatio) {
-          cropW = vh * targetRatio
-          cropX = (vw - cropW) / 2
-        } else {
-          cropH = vw / targetRatio
-          cropY = (vh - cropH) / 2
-        }
-
-        const rctx = rawSnapshotCanvas.getContext('2d')
-        rctx.save()
-        if (mirrored) {
-          rctx.translate(cw, 0)
-          rctx.scale(-1, 1)
-        }
-        rctx.drawImage(video, cropX, cropY, cropW, cropH, 0, 0, cw, ch)
-        rctx.restore()
-
-        const ctx = canvas.getContext('2d')
-        ctx.drawImage(rawSnapshotCanvas, 0, 0, cw, ch)
-
-        if (frameCounter % 15 === 0) {
-          cachedBrightness = estimateVideoBrightness(ctx, cw, ch)
-        }
-        frameCounter += 1
-
-        if (landmarker) {
-          if (video.currentTime !== lastVideoTime) {
-            lastVideoTime = video.currentTime
-            const nowMs = Math.max(lastTs + 1, performance.now())
-            lastTs = nowMs
-            try {
-              const res = landmarker.detectForVideo(video, nowMs)
-              latestLandmarks = res?.landmarks?.[0] || null
-            } catch {
-              latestLandmarks = null
-            }
-
-            if (segmenter && frameCounter % 2 === 0) {
-              try {
-                segmenter.segmentForVideo(video, nowMs + 0.5, (segRes) => {
-                  latestSegMasks = buildSegmentationMasks(
-                    segRes?.categoryMask,
-                    reusableSegState,
-                  )
-                })
-              } catch {
-                // keep previous mask
-              }
-            }
-          }
-
-          if (latestLandmarks && garmentPartsRef.current) {
-            const tracked = drawLiveGarmentOnPose({
-              ctx,
-              canvasWidth: cw,
-              canvasHeight: ch,
-              landmarks: latestLandmarks,
-              garmentParts: garmentPartsRef.current,
-              mirrored,
-              smoothPoint,
-              brightnessPct: cachedBrightness,
-              category,
-              cropRect: { cropX, cropY, cropW, cropH, videoW: vw, videoH: vh },
-              segState: latestSegMasks,
-              rawVideoSnapshotCanvas: rawSnapshotCanvas,
-              scratchCanvases,
-            })
-            setLiveTrackState(tracked ? 'tracking' : 'searching')
-          } else if (latestLandmarks === null && frameCounter % 10 === 0) {
-            setLiveTrackState((prev) => (prev === 'loading' ? 'loading' : 'searching'))
-          }
-        }
-      }
-
-      rafId = window.requestAnimationFrame(tick)
-    }
-
-    Promise.all([getPoseLandmarker(), getVideoSegmenter().catch(() => null)])
-      .then(([loadedPose, loadedSeg]) => {
-        if (cancelled) return
-        landmarker = loadedPose
-        segmenter = loadedSeg
-        setLiveTrackState('searching')
-      })
-      .catch(() => {
-        if (!cancelled) setLiveTrackState('error')
-      })
-
-    rafId = window.requestAnimationFrame(tick)
-
-    return () => {
-      cancelled = true
-      if (rafId !== null) window.cancelAnimationFrame(rafId)
-    }
-  }, [category, mirrored, showLocalGuideCanvas])
 
   const captureCurrentFrame = useCallback(() => {
     if (uploadedPersonPhoto) {
@@ -468,7 +321,7 @@ const FittingStage = forwardRef(function FittingStage(
   )
 
   const handlePoseCountdown = () => {
-    if (countdown !== null || isGenerating) return
+    if (countdown !== null || isBusy) return
     let remaining = 3
     setCountdown(remaining)
     const interval = window.setInterval(() => {
@@ -514,7 +367,14 @@ const FittingStage = forwardRef(function FittingStage(
     }
   }
 
-  const handleDownloadResult = () => {
+  const handleDownload = () => {
+    if (result?.videoDataUrl && preferVideoView) {
+      const link = document.createElement('a')
+      link.href = result.videoDataUrl
+      link.download = `fitmirror-video-${Date.now()}.mp4`
+      link.click()
+      return
+    }
     if (!result?.resultDataUrl) return
     const link = document.createElement('a')
     link.href = result.resultDataUrl
@@ -523,8 +383,8 @@ const FittingStage = forwardRef(function FittingStage(
   }
 
   const subjectReady = Boolean(cameraActive || uploadedPersonPhoto)
-  const canFitNow = subjectReady && hasGarment && !isGenerating
-  const showDecartVideo = Boolean(cameraActive && liveNeuralVideo && decartState === 'connected')
+  const canFitNow = subjectReady && hasGarment && !isBusy
+  const showingVideo = Boolean(result?.videoDataUrl && preferVideoView && !showOriginalFrame)
 
   return (
     <section id="mirror-stage" aria-labelledby="fitting-stage-heading" className="scroll-mt-6">
@@ -552,19 +412,11 @@ const FittingStage = forwardRef(function FittingStage(
               backgroundColor: cameraActive ? 'var(--accent)' : 'var(--border-hairline)',
             }}
           />
-          {showDecartVideo
-            ? 'Live Neural Video (Lucy VTON)'
-            : liveNeuralVideo && decartState === 'connecting'
-              ? 'Connecting Neural Video...'
-              : showLocalGuideCanvas
-                ? liveTrackState === 'tracking'
-                  ? 'Local 2D Fit Guide'
-                  : 'Align Shoulders in Mirror'
-                : cameraActive
-                  ? 'Live Mirror Active'
-                  : uploadedPersonPhoto
-                    ? 'Studio Portrait Ready'
-                    : 'Mirror on Standby'}
+          {cameraActive
+            ? 'Live Mirror Active'
+            : uploadedPersonPhoto
+              ? 'Studio Portrait Ready'
+              : 'Mirror on Standby'}
         </span>
       </div>
 
@@ -578,14 +430,33 @@ const FittingStage = forwardRef(function FittingStage(
       />
 
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
-        {/* Frame 1: Live Mirror (Raw Mirror / Decart Generative Video / Optional Local Guide) */}
+        {/* Frame 1: Clean Live Camera Mirror or Portrait */}
         <div className="flex flex-col">
           <div className="flex items-center justify-between gap-2 mb-2 min-h-11">
             <h2 className="text-[11px] uppercase tracking-[0.14em] font-semibold whitespace-nowrap">
               {uploadedPersonPhoto ? 'Subject Portrait' : 'Subject Mirror'}
             </h2>
             {cameraActive && (
-              <div className="flex items-center gap-3 shrink-0">
+              <div className="flex items-center gap-3">
+                {hasGarment && (
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={localArGuide}
+                    onClick={() => setLocalArGuide((v) => !v)}
+                    className="min-h-11 px-1 text-[11px] uppercase tracking-[0.11em] underline underline-offset-4 whitespace-nowrap"
+                    style={{
+                      color: localArGuide ? 'var(--accent-terracotta)' : 'var(--ink-secondary)',
+                    }}
+                    title={
+                      liveTrackState === 'loading'
+                        ? 'Loading 2D pose tracker...'
+                        : 'Toggle live 2D pose-tracked garment guide'
+                    }
+                  >
+                    {localArGuide ? '2D Guide: On' : '2D Guide: Off'}
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => setMirrored((m) => !m)}
@@ -603,7 +474,6 @@ const FittingStage = forwardRef(function FittingStage(
             className="relative aspect-[3/4] w-full flex items-center justify-center overflow-hidden"
             style={{ backgroundColor: 'var(--bg-stone)' }}
           >
-            {/* Raw Live Camera Feed */}
             <video
               ref={videoRef}
               width="720"
@@ -611,35 +481,17 @@ const FittingStage = forwardRef(function FittingStage(
               playsInline
               muted
               className={`w-full h-full object-cover ${
-                cameraActive && !uploadedPersonPhoto && !showLocalGuideCanvas && !showDecartVideo
-                  ? 'block'
-                  : cameraActive && (showLocalGuideCanvas || showDecartVideo)
-                    ? 'absolute inset-0 opacity-0 pointer-events-none'
-                    : 'hidden'
+                cameraActive && !uploadedPersonPhoto ? 'block' : 'hidden'
               } ${mirrored ? '-scale-x-100' : ''}`}
             />
 
-            {/* Real-Time Generative Neural Video Stream (Decart Lucy VTON via WebRTC) */}
-            <video
-              ref={decartVideoRef}
-              width="720"
-              height="960"
-              playsInline
-              muted
-              autoPlay
-              className={`w-full h-full object-cover ${showDecartVideo ? 'block' : 'hidden'}`}
+            <canvas
+              ref={liveCanvasRef}
+              aria-hidden="true"
+              className={`pointer-events-none absolute inset-0 w-full h-full object-cover ${
+                cameraActive && !uploadedPersonPhoto && localArGuide && hasGarment ? 'block' : 'hidden'
+              }`}
             />
-
-            {/* Optional Local 2D Fit Guide Canvas */}
-            {showLocalGuideCanvas && (
-              <canvas
-                ref={liveCanvasRef}
-                width={768}
-                height={1024}
-                aria-label="Live mirror with local 2D garment alignment guide"
-                className="w-full h-full object-cover block"
-              />
-            )}
 
             {uploadedPersonPhoto && (
               <img
@@ -661,7 +513,7 @@ const FittingStage = forwardRef(function FittingStage(
                   className="text-xs leading-relaxed mb-6"
                   style={{ color: 'var(--ink-secondary)' }}
                 >
-                  Frame your upper body in your live camera, paste any outfit from Google, and click Capture Neural Fit for photorealistic fitting.
+                  Frame your upper body in your live camera, paste any outfit from Google, and click Capture Neural Fit or Generate Mirror Video.
                 </p>
 
                 <button
@@ -723,25 +575,7 @@ const FittingStage = forwardRef(function FittingStage(
               </div>
             )}
 
-            {/* Status badges inside live mirror */}
-            {cameraActive && liveNeuralVideo && decartState === 'connecting' && (
-              <div className="pointer-events-none absolute top-3 left-3 px-2.5 py-1 bg-black/80 text-[10px] uppercase tracking-[0.12em] text-white font-medium">
-                Starting WebRTC Neural Video...
-              </div>
-            )}
-
-            {cameraActive && showLocalGuideCanvas && (
-              <div className="pointer-events-none absolute top-3 left-3 px-2.5 py-1 bg-black/75 text-[10px] uppercase tracking-[0.12em] text-white font-medium">
-                {liveTrackState === 'loading'
-                  ? 'Loading Pose Guide...'
-                  : liveTrackState === 'tracking'
-                    ? `2D Pose Guide: ${garmentName}`
-                    : 'Step Back: Show Shoulders & Chest'}
-              </div>
-            )}
-
-            {/* Clean Silhouette Framing Guide when camera is live */}
-            {cameraActive && !showLocalGuideCanvas && !showDecartVideo && (
+            {cameraActive && (
               <div className="pointer-events-none absolute inset-3 border border-white/35 flex flex-col items-center justify-between py-2.5">
                 <span className="px-2.5 py-1 bg-black/70 text-[10px] uppercase tracking-[0.14em] text-white font-medium">
                   Frame Shoulders &amp; Torso
@@ -771,23 +605,9 @@ const FittingStage = forwardRef(function FittingStage(
             {flashEffect && <div className="absolute inset-0 z-30 bg-white/80 pointer-events-none" />}
           </div>
 
-          {decartError && (
-            <p
-              role="alert"
-              className="mt-2 text-xs border px-3 py-2 leading-relaxed"
-              style={{
-                backgroundColor: 'var(--status-warn-bg)',
-                borderColor: 'var(--border-hairline)',
-                color: 'var(--status-warn-ink)',
-              }}
-            >
-              {decartError}
-            </p>
-          )}
-
           {subjectReady && (
             <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
-              <div className="flex flex-wrap items-center gap-3.5">
+              <div className="flex flex-wrap items-center gap-4">
                 {cameraActive ? (
                   <button
                     type="button"
@@ -815,24 +635,12 @@ const FittingStage = forwardRef(function FittingStage(
                 >
                   Change Portrait
                 </button>
-                {cameraActive && hasGarment && !liveNeuralVideo && (
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={localArGuide}
-                    onClick={() => setLocalArGuide((v) => !v)}
-                    className="min-h-11 text-[11px] uppercase tracking-[0.12em] underline underline-offset-4"
-                    style={{ color: localArGuide ? 'var(--accent)' : 'var(--ink-muted)' }}
-                  >
-                    2D Guide: {localArGuide ? 'On' : 'Off'}
-                  </button>
-                )}
               </div>
 
               {cameraActive && (
                 <button
                   type="button"
-                  disabled={!hasGarment || isGenerating || countdown !== null}
+                  disabled={!hasGarment || isBusy || countdown !== null}
                   onClick={handlePoseCountdown}
                   className="min-h-11 text-[11px] uppercase tracking-[0.12em] font-medium underline underline-offset-4 disabled:opacity-40"
                   style={{ color: 'var(--accent)' }}
@@ -844,15 +652,25 @@ const FittingStage = forwardRef(function FittingStage(
           )}
         </div>
 
-        {/* Frame 2: Tailored High-Resolution Diffusion Portrait */}
+        {/* Frame 2: Tailored Neural Fit Photo + Animated Wan 2.2 Mirror Video */}
         <div className="flex flex-col">
           <div className="flex items-center justify-between gap-2 mb-2 min-h-11">
             <h2 className="text-[11px] uppercase tracking-[0.14em] font-semibold whitespace-nowrap">
-              Neural Studio Fit
+              {showingVideo ? 'Mirror Video Fit' : 'Neural Studio Fit'}
             </h2>
 
             {result?.resultDataUrl && (
               <div className="flex items-center gap-3 shrink-0">
+                {result.videoDataUrl && (
+                  <button
+                    type="button"
+                    onClick={() => setPreferVideoView((v) => !v)}
+                    className="min-h-11 text-[11px] uppercase tracking-[0.12em] font-medium underline underline-offset-4 whitespace-nowrap"
+                    style={{ color: 'var(--accent)' }}
+                  >
+                    {preferVideoView ? 'View Photo' : 'View Video'}
+                  </button>
+                )}
                 {lastCapturedPerson && (
                   <button
                     type="button"
@@ -873,11 +691,11 @@ const FittingStage = forwardRef(function FittingStage(
                 )}
                 <button
                   type="button"
-                  onClick={handleDownloadResult}
+                  onClick={handleDownload}
                   className="min-h-11 text-[11px] uppercase tracking-[0.12em] font-semibold underline underline-offset-4 whitespace-nowrap"
                   style={{ color: 'var(--ink-primary)' }}
                 >
-                  Download PNG
+                  {showingVideo ? 'Download MP4' : 'Download PNG'}
                 </button>
               </div>
             )}
@@ -887,19 +705,19 @@ const FittingStage = forwardRef(function FittingStage(
             className="relative aspect-[3/4] w-full flex items-center justify-center overflow-hidden"
             style={{ backgroundColor: 'var(--bg-stone)' }}
           >
-            {isGenerating ? (
+            {isBusy ? (
               <div
                 role="status"
                 aria-live="polite"
                 className="relative w-full h-full flex flex-col items-center justify-center p-6 text-center"
               >
-                {lastCapturedPerson && (
+                {(isAnimatingVideo ? result?.resultDataUrl : lastCapturedPerson) && (
                   <img
-                    src={lastCapturedPerson}
+                    src={isAnimatingVideo ? result.resultDataUrl : lastCapturedPerson}
                     alt=""
                     width="768"
                     height="1024"
-                    className="absolute inset-0 w-full h-full object-cover opacity-20"
+                    className="absolute inset-0 w-full h-full object-cover opacity-25"
                   />
                 )}
                 <div
@@ -913,19 +731,38 @@ const FittingStage = forwardRef(function FittingStage(
                     className="text-[11px] uppercase tracking-[0.14em]"
                     style={{ color: 'var(--accent)' }}
                   >
-                    Tailoring in Progress ({elapsedSec}s)
+                    {isAnimatingVideo
+                      ? `Generating Mirror Video (${elapsedSec}s)`
+                      : `Tailoring in Progress (${elapsedSec}s)`}
                   </p>
                   <p className="font-editorial text-2xl leading-tight mt-1">
-                    Draping Fabric &amp; Silhouette
+                    {isAnimatingVideo
+                      ? 'Animating 3D Mirror Turn'
+                      : 'Draping Fabric & Silhouette'}
                   </p>
                   <p
                     className="text-xs mt-2 leading-relaxed"
                     style={{ color: 'var(--ink-secondary)' }}
                   >
-                    Synthesizing realistic fabric folds, sleeve cuffs, and natural lighting. Typical render time is 20 to 35 seconds.
+                    {isAnimatingVideo
+                      ? 'Wan 2.2 14B diffusion is turning your fitted portrait into a realistic moving mirror clip (~35 to 45 seconds).'
+                      : 'Synthesizing realistic fabric folds, sleeve cuffs, and natural lighting. Typical render time is 20 to 35 seconds.'}
                   </p>
                 </div>
               </div>
+            ) : showingVideo ? (
+              <video
+                width="768"
+                height="1024"
+                src={result.videoDataUrl}
+                autoPlay
+                loop
+                muted
+                playsInline
+                controls
+                aria-label={`Generated mirror video wearing ${result.garmentName || 'selected garment'}`}
+                className="w-full h-full object-cover"
+              />
             ) : result?.resultDataUrl ? (
               <>
                 <img
@@ -949,14 +786,14 @@ const FittingStage = forwardRef(function FittingStage(
             ) : (
               <div className="p-7 text-center max-w-xs">
                 <p className="font-editorial italic text-3xl leading-tight mb-2">
-                  Photorealistic Cloth Fit
+                  Photorealistic Fit &amp; Video
                 </p>
                 <p
                   className="text-xs leading-relaxed"
                   style={{ color: 'var(--ink-secondary)' }}
                 >
                   {!subjectReady && !hasGarment
-                    ? 'Start your live camera or load a portrait, then select any piece and click Capture Neural Fit for realistic fabric replacement.'
+                    ? 'Start your live camera or load a portrait, select any garment, click Capture Neural Fit, then Generate Mirror Video to see yourself move in it.'
                     : !subjectReady
                       ? `Selected piece: ${garmentName}. Start your camera or use the studio model to fit it.`
                       : !hasGarment
@@ -989,48 +826,74 @@ const FittingStage = forwardRef(function FittingStage(
                   className="text-[11px] uppercase tracking-[0.1em] mt-1"
                   style={{ color: 'var(--ink-muted)' }}
                 >
-                  {result.modelUsed}
+                  {showingVideo && result.videoEngine
+                    ? `${result.modelUsed} + ${result.videoEngine}`
+                    : result.modelUsed}
                 </p>
               </div>
             ) : (
               <p className="text-xs" style={{ color: 'var(--ink-muted)' }}>
-                Capture Neural Fit synthesizes real fabric drape, collar wrap, and studio lighting onto your pose.
+                First fit your look with Capture Neural Fit, then click Generate Mirror Video for real moving fabric video.
               </p>
             )}
           </div>
         </div>
       </div>
 
-      {/* Primary Focal CTA */}
+      {/* Primary Focal Actions */}
       <div
         className="mt-6 pt-5 border-t flex flex-col sm:flex-row sm:items-center justify-between gap-4"
         style={{ borderColor: 'var(--border-hairline)' }}
       >
         <p className="text-xs" style={{ color: 'var(--ink-secondary)' }}>
-          {canFitNow
-            ? `Piece in hand: ${garmentName}`
-            : !subjectReady
-              ? 'Step 01: Start camera, upload a portrait, or choose the studio model.'
-              : !hasGarment
-                ? 'Step 02: Paste an outfit from Google Images (Cmd/Ctrl + V) or pick from the Wardrobe.'
-                : 'Synthesizing high-resolution portrait...'}
+          {isAnimatingVideo
+            ? 'Generating moving mirror video...'
+            : isGenerating
+              ? 'Synthesizing high-resolution portrait...'
+              : canFitNow
+                ? `Piece in hand: ${garmentName}`
+                : !subjectReady
+                  ? 'Step 01: Start camera, upload a portrait, or choose the studio model.'
+                  : 'Step 02: Paste an outfit from Google Images (Cmd/Ctrl + V) or pick from the Wardrobe.'}
         </p>
 
-        <button
-          type="button"
-          disabled={!canFitNow}
-          onClick={() => {
-            const frame = captureCurrentFrame()
-            if (frame) onManualCaptureTryOn?.(frame)
-          }}
-          className="min-h-12 px-8 rounded-none text-xs uppercase tracking-[0.16em] font-semibold transition-colors disabled:opacity-40 shrink-0"
-          style={{
-            backgroundColor: canFitNow ? 'var(--accent)' : 'var(--ink-primary)',
-            color: 'var(--accent-ink)',
-          }}
-        >
-          {isGenerating ? 'Synthesizing Fit...' : 'Capture Neural Fit'}
-        </button>
+        <div className="flex flex-wrap items-center gap-3 shrink-0">
+          {result?.resultDataUrl && (
+            <button
+              type="button"
+              disabled={isBusy}
+              onClick={onGenerateMirrorVideo}
+              className="min-h-12 px-6 border rounded-none text-xs uppercase tracking-[0.14em] font-semibold transition-colors disabled:opacity-40"
+              style={{
+                backgroundColor: 'var(--bg-canvas)',
+                borderColor: 'var(--border-strong)',
+                color: 'var(--ink-primary)',
+              }}
+            >
+              {isAnimatingVideo
+                ? 'Generating Video...'
+                : result.videoDataUrl
+                  ? 'Regenerate Mirror Video'
+                  : 'Generate Mirror Video'}
+            </button>
+          )}
+
+          <button
+            type="button"
+            disabled={!canFitNow}
+            onClick={() => {
+              const frame = captureCurrentFrame()
+              if (frame) onManualCaptureTryOn?.(frame)
+            }}
+            className="min-h-12 px-8 rounded-none text-xs uppercase tracking-[0.16em] font-semibold transition-colors disabled:opacity-40"
+            style={{
+              backgroundColor: canFitNow ? 'var(--accent)' : 'var(--ink-primary)',
+              color: 'var(--accent-ink)',
+            }}
+          >
+            {isGenerating ? 'Synthesizing Fit...' : 'Capture Neural Fit'}
+          </button>
+        </div>
       </div>
     </section>
   )

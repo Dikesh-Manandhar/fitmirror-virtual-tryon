@@ -8,7 +8,6 @@ import { restoreOriginalIdentityAndRoom } from './utils/liveMirrorAr'
 
 const API_KEY_STORAGE = 'fitmirror_gemini_api_key'
 const HF_TOKEN_STORAGE = 'fitmirror_hf_token'
-const DECART_KEY_STORAGE = 'fitmirror_decart_api_key'
 const THEME_STORAGE = 'fitmirror_theme'
 
 export default function App() {
@@ -38,17 +37,8 @@ export default function App() {
       return ''
     }
   })
-  const [decartKey, setDecartKey] = useState(() => {
-    try {
-      return window.localStorage.getItem(DECART_KEY_STORAGE) || ''
-    } catch {
-      return ''
-    }
-  })
   const [hasEnvKey, setHasEnvKey] = useState(false)
   const [hasEnvHfToken, setHasEnvHfToken] = useState(false)
-  const [hasEnvDecartKey, setHasEnvDecartKey] = useState(false)
-  const [keysModalRequestCount, setKeysModalRequestCount] = useState(0)
   const [selectedModel, setSelectedModel] = useState('neural-vton')
   const [autoTryOn, setAutoTryOn] = useState(false)
 
@@ -58,6 +48,7 @@ export default function App() {
   const [customInstruction, setCustomInstruction] = useState('')
 
   const [isGenerating, setIsGenerating] = useState(false)
+  const [isAnimatingVideo, setIsAnimatingVideo] = useState(false)
   const [error, setError] = useState('')
   const [lastCapturedPerson, setLastCapturedPerson] = useState(null)
   const [currentResult, setCurrentResult] = useState(null)
@@ -78,15 +69,13 @@ export default function App() {
       .then((data) => {
         if (data?.hasEnvKey) setHasEnvKey(true)
         if (data?.hasEnvHfToken) setHasEnvHfToken(true)
-        if (data?.hasEnvDecartKey) setHasEnvDecartKey(true)
       })
       .catch(() => {})
   }, [])
 
-  const handleSaveKeys = ({ geminiKey, hfToken: nextHf, decartKey: nextDecart }) => {
+  const handleSaveKeys = ({ geminiKey, hfToken: nextHf }) => {
     setApiKey(geminiKey)
     setHfToken(nextHf)
-    setDecartKey(nextDecart || '')
     try {
       if (geminiKey) {
         window.localStorage.setItem(API_KEY_STORAGE, geminiKey)
@@ -97,11 +86,6 @@ export default function App() {
         window.localStorage.setItem(HF_TOKEN_STORAGE, nextHf)
       } else {
         window.localStorage.removeItem(HF_TOKEN_STORAGE)
-      }
-      if (nextDecart) {
-        window.localStorage.setItem(DECART_KEY_STORAGE, nextDecart)
-      } else {
-        window.localStorage.removeItem(DECART_KEY_STORAGE)
       }
     } catch {
       // ignore storage errors
@@ -159,6 +143,8 @@ export default function App() {
           id: `${Date.now()}`,
           mode: payload.mode || 'neural_vton',
           resultDataUrl: crispResultUrl,
+          videoDataUrl: null,
+          videoEngine: null,
           stylistNote: (payload.stylistNote || '').replace(/\u2014/g, ','),
           framingTip: payload.framingTip || null,
           modelUsed: payload.modelUsed,
@@ -177,6 +163,61 @@ export default function App() {
     },
     [apiKey, category, customInstruction, hfToken, selectedModel],
   )
+
+  const handleGenerateMirrorVideo = useCallback(async () => {
+    if (!currentResult?.resultDataUrl || isAnimatingVideo || isGenerating) return
+
+    setIsAnimatingVideo(true)
+    setError('')
+
+    try {
+      const headers = { 'Content-Type': 'application/json' }
+      if (hfToken?.trim()) {
+        headers['x-hf-token'] = hfToken.trim()
+      }
+
+      const res = await fetch('/api/animate-fit', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          fittedImage: currentResult.resultDataUrl,
+          garmentName: currentResult.garmentName,
+        }),
+      })
+
+      const rawBody = await res.text()
+      let payload = null
+      try {
+        payload = JSON.parse(rawBody)
+      } catch {
+        throw new Error(
+          `Video server returned non-JSON response (HTTP ${res.status}): ${rawBody.slice(0, 120)}`,
+        )
+      }
+
+      if (!res.ok || !payload?.videoDataUrl) {
+        throw new Error(payload?.error || 'Could not generate mirror video.')
+      }
+
+      const targetId = currentResult.id
+      setCurrentResult((prev) =>
+        prev && prev.id === targetId
+          ? { ...prev, videoDataUrl: payload.videoDataUrl, videoEngine: payload.engineName }
+          : prev,
+      )
+      setHistory((prev) =>
+        prev.map((item) =>
+          item.id === targetId
+            ? { ...item, videoDataUrl: payload.videoDataUrl, videoEngine: payload.engineName }
+            : item,
+        ),
+      )
+    } catch (err) {
+      setError((err?.message || 'Could not generate mirror video.').replace(/\u2014/g, ','))
+    } finally {
+      setIsAnimatingVideo(false)
+    }
+  }, [currentResult, hfToken, isAnimatingVideo, isGenerating])
 
   const handleGarmentReady = useCallback(
     (nextGarment, nextCategory = null) => {
@@ -219,10 +260,8 @@ export default function App() {
       <Header
         apiKey={apiKey}
         hfToken={hfToken}
-        decartKey={decartKey}
         hasEnvKey={hasEnvKey}
         hasEnvHfToken={hasEnvHfToken}
-        hasEnvDecartKey={hasEnvDecartKey}
         onSaveKeys={handleSaveKeys}
         selectedModel={selectedModel}
         onSelectModel={setSelectedModel}
@@ -230,24 +269,19 @@ export default function App() {
         onToggleAutoTryOn={() => setAutoTryOn((v) => !v)}
         theme={theme}
         onToggleTheme={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
-        keysModalRequestCount={keysModalRequestCount}
       />
 
       <main className="flex-1 mx-auto w-full max-w-[1380px] px-4 sm:px-8 py-8 sm:py-10">
-        {/* Band 1: Asymmetric 7 / 5 Fitting Diptych + Garment Atelier */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-start">
           <div className="lg:col-span-7">
             <FittingStage
               ref={mirrorRef}
               onCameraStatusChange={setCameraReady}
               onManualCaptureTryOn={handleManualCaptureTryOn}
+              onGenerateMirrorVideo={handleGenerateMirrorVideo}
               garment={garment}
-              category={category}
-              customInstruction={customInstruction}
-              decartConfigured={Boolean((decartKey && decartKey.trim()) || hasEnvDecartKey)}
-              decartApiKey={decartKey}
-              onOpenKeysModal={() => setKeysModalRequestCount((c) => c + 1)}
               isGenerating={isGenerating}
+              isAnimatingVideo={isAnimatingVideo}
               result={currentResult}
               error={error}
               lastCapturedPerson={lastCapturedPerson}
@@ -266,7 +300,6 @@ export default function App() {
           </div>
         </div>
 
-        {/* Band 2: Full-Width 4-Column Studio Wardrobe */}
         <StudioRack
           activePresetId={garment?.presetId || null}
           onSelectGarment={(nextGarment, nextCategory) =>
@@ -274,7 +307,6 @@ export default function App() {
           }
         />
 
-        {/* Band 3: Session Lookbook Contact Sheet */}
         <LookbookHistory
           items={history}
           activeId={currentResult?.id}
@@ -286,7 +318,6 @@ export default function App() {
         />
       </main>
 
-      {/* Band 4: Matte Obsidian Editorial Footer (VONDER + Thebe Magugu contrast band) */}
       <footer
         className="mt-20 border-t"
         style={{
@@ -335,7 +366,7 @@ export default function App() {
                 Synthesis Pipeline
               </p>
               <p className="text-neutral-300 leading-relaxed">
-                Google Gemini multimodal garment analysis paired with neural virtual try-on diffusion.
+                Google Gemini multimodal garment analysis paired with neural virtual try-on diffusion and Wan 2.2 mirror video generation.
               </p>
             </div>
           </div>

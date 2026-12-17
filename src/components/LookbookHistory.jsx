@@ -85,7 +85,13 @@ export default function LookbookHistory({ items, activeId, onSelect, onClear }) 
                     className="text-[11px] uppercase tracking-[0.12em] mt-0.5"
                     style={{ color: isSelected ? 'var(--accent)' : 'var(--ink-muted)' }}
                   >
-                    {isSelected ? 'Viewing' : 'Open Look'}
+                    {isSelected
+                      ? entry.videoDataUrl
+                        ? 'Viewing Video'
+                        : 'Viewing'
+                      : entry.videoDataUrl
+                        ? 'Open Video'
+                        : 'Open Look'}
                   </p>
                 </div>
               </button>

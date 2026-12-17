@@ -1,8 +1,7 @@
 # FitMirror: Virtual Fitting Room with Gemini
 
-- **Live Neural Video (`src/utils/decartRealtime.js`, `server/app.js`)**: Optional real-time WebRTC generative video VTON (`@decartai/sdk` `lucy-vton-latest`) via an ephemeral `/api/decart-token` endpoint so your actual clothing is replaced live as you move when a Decart key is configured.
-- **Local 2D Pose Guide (`src/utils/liveMirrorAr.js`)**: Optional client-side 30fps MediaPipe Pose + Multiclass Selfie Segmentation preview with bundled WASM/models (`public/mediapipe/`).
-- **High-Res Neural Studio Fit (`server/geminiService.js`, `server/vtonDiffusionService.js`)**: Pairs Google Gemini multimodal analysis with GPU virtual try-on diffusion (`Leffa VITON-HD` / `IDM-VTON`) and HD face/hair restoration when you click **Capture Neural Fit**.
+- **AI Mirror Video (`server/vtonDiffusionService.js`)**: Animates any fitted portrait into a realistic 3.5s moving mirror-turn MP4 video using **Wan 2.2 14B Video Diffusion** (`Upsampler/wan-2-2-14b-image-to-video` / `AST-1320/Wan-2.2-14B-Image-to-Video-Lightning`) via `/api/animate-fit` using your free `HF_TOKEN`.
+- **High-Res Neural Studio Fit (`server/geminiService.js`, `server/vtonDiffusionService.js`)**: Pairs Google Gemini multimodal analysis with GPU virtual try-on diffusion (`Leffa VITON-HD` / `IDM-VTON`) and MediaPipe HD face/hair restoration (`public/mediapipe/`) when you click **Capture Neural Fit**.
 
 ## Project Structure
 
