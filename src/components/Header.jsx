@@ -312,6 +312,46 @@ export default function Header({
                 </p>
               </div>
 
+              <div
+                className="pt-4 border-t"
+                style={{ borderColor: 'var(--border-hairline)' }}
+              >
+                <div className="flex items-center justify-between gap-2 mb-2">
+                  <label
+                    htmlFor="decart-key-input"
+                    className="text-[11px] uppercase tracking-[0.12em] font-semibold"
+                  >
+                    Decart API Key (Live Preview)
+                  </label>
+                  <a
+                    href="https://platform.decart.ai/"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="text-xs underline underline-offset-4"
+                    style={{ color: 'var(--accent)' }}
+                  >
+                    Decart Platform
+                  </a>
+                </div>
+                <input
+                  id="decart-key-input"
+                  type="password"
+                  placeholder="Optional: for photorealistic 25fps live preview"
+                  className="w-full min-h-11 px-3.5 border rounded-none text-sm"
+                  style={{
+                    backgroundColor: 'var(--bg-stone)',
+                    borderColor: 'var(--border-hairline)',
+                    color: 'var(--ink-primary)',
+                  }}
+                />
+                <p
+                  className="text-xs mt-2 leading-relaxed"
+                  style={{ color: 'var(--ink-secondary)' }}
+                >
+                  Enables photorealistic 25fps live webcam preview (Decart sign-ups are currently unavailable).
+                </p>
+              </div>
+
               <div className="flex items-center justify-end gap-3 pt-2">
                 <button
                   type="button"
